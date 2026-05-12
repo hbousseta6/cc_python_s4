@@ -9,6 +9,7 @@ export default function AdminDashboard() {
   const [utilisateurs, setUtilisateurs] = useState([]);
   const [voyages, setVoyages] = useState([]);
   const [inscriptions, setInscriptions] = useState([]);
+  const [paiements, setPaiements] = useState([]);
   const [toast, setToast] = useState(null);
   
   // Forms
@@ -27,6 +28,14 @@ export default function AdminDashboard() {
   // Filters
   const [userSearch, setUserSearch] = useState('');
   const [voyageFilter, setVoyageFilter] = useState('');
+
+  const isAdmin = localStorage.getItem('is_admin') === 'true';
+
+  useEffect(() => {
+    if (!isAdmin) {
+      window.location.href = '/login';
+    }
+  }, [isAdmin]);
 
   const showToast = (message, type = 'success') => {
     setToast({ message, type });
@@ -61,12 +70,20 @@ export default function AdminDashboard() {
     } catch (err) { console.error(err); }
   }, []);
 
+  const fetchPaiements = useCallback(async () => {
+    try {
+      const res = await axios.get(`${API}/paiements/`);
+      setPaiements(res.data);
+    } catch (err) { console.error(err); }
+  }, []);
+
   useEffect(() => {
     fetchStats();
     fetchUtilisateurs();
     fetchVoyages();
     fetchInscriptions();
-  }, [fetchStats, fetchUtilisateurs, fetchVoyages, fetchInscriptions]);
+    fetchPaiements();
+  }, [fetchStats, fetchUtilisateurs, fetchVoyages, fetchInscriptions, fetchPaiements]);
 
   // ===== USER ACTIONS =====
   const handleCreateUser = async (e) => {
@@ -158,10 +175,23 @@ export default function AdminDashboard() {
       fetchInscriptions();
       fetchVoyages();
       fetchStats();
+      fetchPaiements();
       setModal(null);
       showToast('Inscription annulée');
     } catch (err) {
       showToast("Erreur d'annulation", 'error');
+    }
+  };
+
+  // ===== PAIEMENT ACTIONS =====
+  const handleMarkPayment = async (id, status) => {
+    try {
+      const endpoint = status === 'COMPLETE' ? 'marquer_complete' : 'marquer_echoue';
+      await axios.post(`${API}/paiements/${id}/${endpoint}/`);
+      fetchPaiements();
+      showToast(`Paiement marqué comme ${status === 'COMPLETE' ? 'complété' : 'échoué'}`);
+    } catch (err) {
+      showToast('Erreur lors de la mise à jour du paiement', 'error');
     }
   };
 
@@ -197,13 +227,14 @@ export default function AdminDashboard() {
     { key: 'users', label: '👥 Utilisateurs' },
     { key: 'voyages', label: '✈️ Voyages' },
     { key: 'inscriptions', label: '📋 Inscriptions' },
+    { key: 'paiements', label: '💳 Paiements' },
     { key: 'notifications', label: '🔔 Notifications' },
   ];
 
   return (
     <div style={{ padding: '1.5rem 2rem', maxWidth: '1200px', margin: '0 auto', width: '100%' }}>
       {/* Logout */}
-      <a href="/login" className="btn btn-secondary btn-sm logout-btn">⬅ Déconnexion</a>
+      <button onClick={() => { localStorage.clear(); window.location.href = '/login'; }} className="btn btn-secondary btn-sm logout-btn">⬅ Déconnexion</button>
 
       {/* Header */}
       <div className="page-header animate-fade-in">
@@ -366,7 +397,7 @@ export default function AdminDashboard() {
                 <input className="input-field" type="text" placeholder="Lieu" value={newVoyage.lieu} onChange={e => setNewVoyage({...newVoyage, lieu: e.target.value})} required />
                 <input className="input-field" type="datetime-local" value={newVoyage.date_sortie} onChange={e => setNewVoyage({...newVoyage, date_sortie: e.target.value})} required />
                 <input className="input-field" type="number" placeholder="Places max" value={newVoyage.places_max} onChange={e => setNewVoyage({...newVoyage, places_max: e.target.value})} required />
-                <input className="input-field" type="number" step="0.01" placeholder="Tarif (€)" value={newVoyage.tarif} onChange={e => setNewVoyage({...newVoyage, tarif: e.target.value})} required />
+                <input className="input-field" type="number" step="0.01" placeholder="Tarif (MAD)" value={newVoyage.tarif} onChange={e => setNewVoyage({...newVoyage, tarif: e.target.value})} required />
                 <textarea className="input-field form-full" placeholder="Description du voyage" value={newVoyage.description} onChange={e => setNewVoyage({...newVoyage, description: e.target.value})} required style={{ resize: 'vertical', minHeight: '80px' }}></textarea>
               </div>
               <button type="submit" className="btn btn-primary" style={{ marginTop: '1rem' }}>Créer le voyage</button>
@@ -401,7 +432,7 @@ export default function AdminDashboard() {
                           {v.nb_inscrits}/{v.places_max}
                         </span>
                       </td>
-                      <td style={{ fontWeight: 500 }}>{v.tarif} €</td>
+                      <td style={{ fontWeight: 500 }}>{v.tarif} MAD</td>
                       <td>
                         <span className={`badge ${v.is_active ? 'badge-active' : 'badge-inactive'}`}>
                           {v.is_active ? '✅ Actif' : '⏸️ Inactif'}
@@ -475,6 +506,65 @@ export default function AdminDashboard() {
                             Annuler
                           </button>
                         )}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* ============ PAIEMENTS ============ */}
+      {activeTab === 'paiements' && (
+        <div className="animate-fade-in">
+          <div className="section-header">
+            <h2>💳 Gestion des Paiements</h2>
+          </div>
+
+          <div className="table-container">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Élève</th>
+                  <th>Voyage</th>
+                  <th>Montant</th>
+                  <th>Date</th>
+                  <th>Statut</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {paiements.length === 0 ? (
+                  <tr><td colSpan="7" style={{ textAlign: 'center', padding: '2rem' }}>Aucun paiement</td></tr>
+                ) : (
+                  paiements.map(p => (
+                    <tr key={p.id}>
+                      <td style={{ color: 'var(--text-dim)' }}>#{p.id}</td>
+                      <td style={{ fontWeight: 500 }}>{p.eleve_nom}</td>
+                      <td>{p.voyage_titre}</td>
+                      <td style={{ fontWeight: 600 }}>{p.montant} MAD</td>
+                      <td>{new Date(p.date_paiement).toLocaleDateString('fr-FR')}</td>
+                      <td>
+                        <span className={`badge ${p.statut === 'COMPLETE' ? 'badge-confirmee' : p.statut === 'ECHOUE' ? 'badge-annulee' : 'badge-en-attente'}`}>
+                          {p.statut === 'COMPLETE' ? '✅ Complété' : p.statut === 'ECHOUE' ? '❌ Échoué' : '⏳ En attente'}
+                        </span>
+                      </td>
+                      <td>
+                        <div className="action-btns">
+                          {p.statut !== 'COMPLETE' && (
+                            <button className="btn btn-primary btn-sm" onClick={() => handleMarkPayment(p.id, 'COMPLETE')} title="Marquer complété">
+                              ✅ Valider
+                            </button>
+                          )}
+                          {p.statut !== 'ECHOUE' && (
+                            <button className="btn btn-danger btn-sm" onClick={() => handleMarkPayment(p.id, 'ECHOUE')} title="Marquer échoué">
+                              ❌ Échouer
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   ))

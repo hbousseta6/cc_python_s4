@@ -8,13 +8,16 @@ export default function EleveDashboard() {
   const [voyages, setVoyages] = useState([]);
   const [inscriptions, setInscriptions] = useState([]);
   const [notifications, setNotifications] = useState([]);
+  const [paiements, setPaiements] = useState([]);
   const [toast, setToast] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
-
-  // Pour cet exemple, l'ID de l'élève est stocké dans localStorage (mis lors du login)
-  // Fallback à 2 pour la démo
-  const eleveId = localStorage.getItem('userId') || 2;
-
+  const eleveId = localStorage.getItem('userId');
+  
+  useEffect(() => {
+    if (!eleveId) {
+      window.location.href = '/login';
+    }
+  }, [eleveId]);
   const showToast = (message, type = 'success') => {
     setToast({ message, type });
     setTimeout(() => setToast(null), 3000);
@@ -41,30 +44,68 @@ export default function EleveDashboard() {
     } catch (err) { console.error(err); }
   }, [eleveId]);
 
+  const fetchPaiements = useCallback(async () => {
+    try {
+      const res = await axios.get(`${API}/paiements/?eleve_id=${eleveId}`);
+      setPaiements(res.data);
+    } catch (err) { console.error(err); }
+  }, [eleveId]);
+
   useEffect(() => {
     fetchVoyages();
     fetchInscriptions();
     fetchNotifications();
-  }, [fetchVoyages, fetchInscriptions, fetchNotifications]);
+    fetchPaiements();
+  }, [fetchVoyages, fetchInscriptions, fetchNotifications, fetchPaiements]);
 
-  // Check if student is already registered for a trip
-  const isInscrit = (voyageId) => {
-    return inscriptions.some(i => i.voyage === voyageId && i.statut === 'CONFIRMEE');
+  // Handle Stripe Success/Cancel redirects
+  useEffect(() => {
+    const query = new URLSearchParams(window.location.search);
+    const sessionId = query.get('session_id');
+    
+    if (query.get('success') && sessionId) {
+      axios.post(`${API}/verify-checkout-session/`, { session_id: sessionId })
+        .then(() => {
+          showToast('🎉 Paiement réussi et inscription confirmée !');
+          fetchInscriptions();
+          fetchPaiements();
+        })
+        .catch((err) => {
+          console.error(err);
+          showToast('Erreur lors de la vérification du paiement.', 'warning');
+        })
+        .finally(() => {
+          window.history.replaceState(null, '', window.location.pathname);
+        });
+    } else if (query.get('success')) {
+      showToast('🎉 Paiement réussi et inscription confirmée !');
+      window.history.replaceState(null, '', window.location.pathname);
+    }
+    
+    if (query.get('canceled')) {
+      showToast('Paiement annulé. Vous pouvez réessayer plus tard.', 'error');
+      window.history.replaceState(null, '', window.location.pathname);
+    }
+  }, [fetchInscriptions, fetchPaiements]);
+
+  // Check if student is already registered for a trip (confirmed or pending)
+  const getInscriptionStatus = (voyageId) => {
+    return inscriptions.find(i => i.voyage === voyageId && (i.statut === 'CONFIRMEE' || i.statut === 'EN_ATTENTE'));
   };
 
-  const handleInscription = async (voyageId) => {
+  const handleInscriptionClick = async (voyage) => {
     try {
-      await axios.post(`${API}/inscriptions/`, {
-        eleve: eleveId,
-        voyage: voyageId,
-        statut: 'CONFIRMEE'
+      const response = await axios.post(`${API}/create-checkout-session/`, {
+        voyage_id: voyage.id,
+        eleve_id: eleveId
       });
-      showToast('🎉 Inscription réussie !');
-      fetchVoyages();
-      fetchInscriptions();
+      // Redirect to Stripe
+      if (response.data.url) {
+        window.location.href = response.data.url;
+      }
     } catch (err) {
       console.error(err);
-      const msg = err.response?.data?.detail || err.response?.data?.non_field_errors?.[0] || "Erreur lors de l'inscription (peut-être déjà inscrit ?)";
+      const msg = err.response?.data?.error || err.response?.data?.detail || "Erreur lors de la redirection vers Stripe.";
       showToast(msg, 'error');
     }
   };
@@ -99,6 +140,7 @@ export default function EleveDashboard() {
   const tabs = [
     { key: 'voyages', label: '🗺️ Voyages' },
     { key: 'inscriptions', label: '📝 Mes Inscriptions' },
+    { key: 'paiements', label: '💳 Mes Paiements' },
     { key: 'notifications', label: `🔔 Notifications${unreadCount > 0 ? ` (${unreadCount})` : ''}` },
     { key: 'profil', label: '👤 Mon Profil' },
   ];
@@ -148,16 +190,17 @@ export default function EleveDashboard() {
           ) : (
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))', gap: '1.5rem' }}>
               {filteredVoyages.map((voyage, index) => {
-                const alreadyRegistered = isInscrit(voyage.id);
+                const alreadyRegistered = getInscriptionStatus(voyage.id);
                 const isFull = voyage.places_restantes === 0;
+                const isClosed = new Date() > new Date(new Date(voyage.date_sortie).getTime() - 3 * 24 * 60 * 60 * 1000);
 
                 return (
                   <div key={voyage.id} className={`glass-card voyage-card animate-fade-in`} style={{ animationDelay: `${(index % 6) * 80}ms` }}>
                     <div className="voyage-card-body">
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '0.75rem' }}>
                         <h2 style={{ color: 'var(--primary)', fontSize: '1.15rem', flex: 1 }}>{voyage.titre}</h2>
-                        <span className={`badge ${isFull ? 'badge-annulee' : 'badge-active'}`} style={{ flexShrink: 0, marginLeft: '0.5rem' }}>
-                          {isFull ? 'Complet' : 'Ouvert'}
+                        <span className={`badge ${isClosed ? 'badge-annulee' : isFull ? 'badge-annulee' : 'badge-active'}`} style={{ flexShrink: 0, marginLeft: '0.5rem' }}>
+                          {isClosed ? 'Fermé' : isFull ? 'Complet' : 'Ouvert'}
                         </span>
                       </div>
                       
@@ -171,7 +214,7 @@ export default function EleveDashboard() {
                       
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '1rem', fontSize: '0.85rem', color: 'var(--text-muted)' }}>
                         <span>📅 {new Date(voyage.date_sortie).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' })}</span>
-                        <span style={{ fontWeight: 600, color: 'var(--warning)' }}>💰 {voyage.tarif} €</span>
+                        <span style={{ fontWeight: 600, color: 'var(--warning)' }}>💰 {voyage.tarif} MAD</span>
                       </div>
                     </div>
 
@@ -181,14 +224,18 @@ export default function EleveDashboard() {
                       </span>
                       
                       {alreadyRegistered ? (
-                        <span className="badge badge-confirmee" style={{ padding: '0.4rem 0.8rem' }}>✅ Inscrit</span>
+                        <span className={`badge ${alreadyRegistered.statut === 'CONFIRMEE' ? 'badge-confirmee' : 'badge-warning'}`} style={{ padding: '0.4rem 0.8rem' }}>
+                          {alreadyRegistered.statut === 'CONFIRMEE' ? '✅ Inscrit' : '⏳ Paiement en cours'}
+                        </span>
+                      ) : isClosed ? (
+                        <span className="badge badge-annulee" style={{ padding: '0.4rem 0.8rem' }}>🚫 Clôturé</span>
                       ) : (
                         <button 
                           className={`btn ${isFull ? 'btn-secondary' : 'btn-primary'} btn-sm`}
-                          onClick={() => handleInscription(voyage.id)}
+                          onClick={() => handleInscriptionClick(voyage)}
                           disabled={isFull}
                         >
-                          {isFull ? '⏳ Liste d\'attente' : "✍️ S'inscrire"}
+                          {isFull ? '⏳ Liste d\'attente' : "✍️ S'inscrire & Payer"}
                         </button>
                       )}
                     </div>
@@ -229,19 +276,60 @@ export default function EleveDashboard() {
                     <div style={{ display: 'flex', gap: '1rem', fontSize: '0.85rem', color: 'var(--text-muted)', flexWrap: 'wrap' }}>
                       <span>📍 {insc.voyage_details?.lieu}</span>
                       <span>📅 {insc.voyage_details?.date_sortie ? new Date(insc.voyage_details.date_sortie).toLocaleDateString('fr-FR') : ''}</span>
-                      <span>💰 {insc.voyage_details?.tarif} €</span>
+                      <span>💰 {insc.voyage_details?.tarif} MAD</span>
                     </div>
                   </div>
 
                   <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                    <span className={`badge ${insc.statut === 'CONFIRMEE' ? 'badge-confirmee' : 'badge-annulee'}`}>
-                      {insc.statut === 'CONFIRMEE' ? '✅ Confirmée' : '❌ Annulée'}
+                    <span className={`badge ${insc.statut === 'CONFIRMEE' ? 'badge-confirmee' : insc.statut === 'EN_ATTENTE' ? 'badge-warning' : 'badge-annulee'}`}>
+                      {insc.statut === 'CONFIRMEE' ? '✅ Confirmée' : insc.statut === 'EN_ATTENTE' ? '⏳ En attente' : '❌ Annulée'}
                     </span>
                     {insc.statut === 'CONFIRMEE' && (
                       <button className="btn btn-danger btn-sm" onClick={() => handleAnnuler(insc.id)}>
                         Annuler
                       </button>
                     )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ============ MES PAIEMENTS ============ */}
+      {activeTab === 'paiements' && (
+        <div className="animate-fade-in">
+          <div className="section-header">
+            <h2>💳 Mes Paiements</h2>
+            <span className="badge badge-en-attente" style={{ fontSize: '0.85rem', padding: '0.4rem 0.8rem' }}>
+              {paiements.filter(p => p.statut === 'EN_ATTENTE').length} en attente
+            </span>
+          </div>
+
+          {paiements.length === 0 ? (
+            <div className="empty-state">
+              <span className="empty-icon">💳</span>
+              <p>Vous n'avez aucun paiement enregistré</p>
+            </div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+              {paiements.map((p, index) => (
+                <div key={p.id} className="glass-card-static animate-fade-in" style={{ animationDelay: `${index * 80}ms`, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem' }}>
+                  <div style={{ flex: 1, minWidth: '200px' }}>
+                    <h3 style={{ fontSize: '1.1rem', marginBottom: '0.4rem' }}>
+                      {p.voyage_titre}
+                    </h3>
+                    <div style={{ display: 'flex', gap: '1rem', fontSize: '0.85rem', color: 'var(--text-muted)', flexWrap: 'wrap' }}>
+                      <span>💰 Montant : {p.montant} MAD</span>
+                      <span>📅 Mis à jour : {new Date(p.date_paiement).toLocaleDateString('fr-FR')}</span>
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                    <span className={`badge ${p.statut === 'COMPLETE' ? 'badge-confirmee' : p.statut === 'ECHOUE' ? 'badge-annulee' : 'badge-en-attente'}`}>
+                      {p.statut === 'COMPLETE' ? '✅ Réglé' : p.statut === 'ECHOUE' ? '❌ Échoué' : '⏳ En attente'}
+                    </span>
                   </div>
                 </div>
               ))}
@@ -309,6 +397,10 @@ export default function EleveDashboard() {
                   <span style={{ fontWeight: 600, color: 'var(--secondary)' }}>{inscriptions.filter(i => i.statut === 'CONFIRMEE').length}</span>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', padding: '0.75rem 1rem', background: 'rgba(15,23,42,0.4)', borderRadius: '8px' }}>
+                  <span style={{ color: 'var(--text-muted)' }}>Paiements en attente</span>
+                  <span style={{ fontWeight: 600, color: 'var(--warning)' }}>{paiements.filter(p => p.statut === 'EN_ATTENTE').length}</span>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', padding: '0.75rem 1rem', background: 'rgba(15,23,42,0.4)', borderRadius: '8px' }}>
                   <span style={{ color: 'var(--text-muted)' }}>Notifications non lues</span>
                   <span style={{ fontWeight: 600, color: 'var(--warning)' }}>{unreadCount}</span>
                 </div>
@@ -318,9 +410,9 @@ export default function EleveDashboard() {
                 </div>
               </div>
 
-              <a href="/login" className="btn btn-danger" style={{ marginTop: '1.5rem', width: '100%' }}>
+              <button onClick={() => { localStorage.clear(); window.location.href = '/login'; }} className="btn btn-danger" style={{ marginTop: '1.5rem', width: '100%' }}>
                 🚪 Se déconnecter
-              </a>
+              </button>
             </div>
           </div>
         </div>
